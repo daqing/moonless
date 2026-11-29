@@ -230,7 +230,10 @@ pub fn RunLogRecord::summary_json(self : RunLogRecord) -> Json {
 // Every stored record for one function, oldest first. `since` is an
 // ISO-8601 UTC lower bound compared lexically against record timestamps
 // (a bare date matches that whole day); `source` matches exactly. Files
-// whose day predates `since` are skipped without reading.
+// whose day predates `since` are skipped without reading. Timestamps are
+// compared with `lexical_compare`, not `>=`: `Compare for String` is
+// shortlex (length first), so `<`/`>=` misorders a 20-char `since` against
+// a 24-char record timestamp (with milliseconds).
 pub async fn read_run_log_records(
   dir : String,
   since~ : String = "",
@@ -240,7 +243,7 @@ pub async fn read_run_log_records(
   let since_day = if since.length() >= 10 { since[:10] } else { since[:] }
   let records : Array[RunLogRecord] = []
   for file in files {
-    if since_day != "" && file[:10] < since_day {
+    if since_day != "" && file[:10].lexical_compare(since_day) < 0 {
       continue
     }
     let content = (@fs.read_file(dir + "/" + file) catch { _ => continue }).text() catch {
@@ -252,7 +255,7 @@ pub async fn read_run_log_records(
       }
       match parse_run_log_line(line.to_owned()) {
         Some(record) =>
-          if (since == "" || record.ts >= since) &&
+          if (since == "" || record.ts.lexical_compare(since) >= 0) &&
             (source == "" || record.source == source) {
             records.push(record)
           }

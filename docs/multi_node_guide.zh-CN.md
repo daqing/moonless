@@ -280,13 +280,16 @@ gateway 不会填充 `RunRequest.env`，所以数据服务地址和 AWS 凭据�
   节点——因为 id 就是 URL，它会以**新**节点的身份出现——留下的旧条目会在 TTL 后
   不再抢走流量。gateway 不会主动探测节点；runner 上的 `GET /healthz`（返回
   `ok`）只用于手动检查。
-- **日志保存在节点本地。** 每个 runner 把运行日志写在自己的 `MOONLESS_DATA`
-  下，而 gateway 的日志 API 只读自己的 data root，因此远程节点上执行的运行不会
-  出现在 `moonless logs` / `moonless runs` 里。请直接从节点收集日志，或把
-  `MOONLESS_DATA` 指向共享存储。每个 runner 还会为每次调用向 stderr 各写一条
-  `start` 和一条 `finish`，并带上 `node=<public_url>` 标记（即它的
-  `MOONLESS_RUNNER_PUBLIC_URL`，未设置时为 `local`），所以把各节点的输出汇到
-  一起就能看出某个函数是在哪个节点执行的：
+- **gateway 会聚合远程节点的运行日志。** 默认 runner 把自己的运行日志写在自己的
+  `MOONLESS_DATA` 下。远程节点的日志 API 读不到（它只读 gateway 自己的 data
+  root），所以每当 gateway 把一次运行派发到远程节点，它会把返回的
+  `exit_code`、`duration_ms`、`stderr` 记录到**自己**的 log store 里。于是
+  `moonless logs` / `moonless runs` 能跨整个节点池看到每次运行，无论它在哪个节点
+  执行。聚合的是结果而不是节点的完整日志文件：stdout 不在日志里（它已经在
+  `RunResult` 中返回给调用方），远程节点自身磁盘上的日志文件也仍然独立存在。
+  每个 runner 还会为每次调用向 stderr 各写一条 `start` 和一条 `finish`，并带上
+  `node=<public_url>` 标记（即它的 `MOONLESS_RUNNER_PUBLIC_URL`，未设置时为
+  `local`），所以把各节点的输出汇到一起就能看出某个函数是在哪个节点执行的：
 
   ```text
   ... [runner] INFO node=http://node-2:8082 start name=resize source=http build=b-1001

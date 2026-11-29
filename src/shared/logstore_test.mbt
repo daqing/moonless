@@ -188,3 +188,27 @@ async test "read_run_log_records reads rotated files with filters" {
   )
   assert_eq(both.map(fn(r) { r.stderr }), ["three"])
 }
+
+///|
+// `since` from `date -u +%Y-%m-%dT%H:%M:%SZ` has no milliseconds (20 chars)
+// while stored timestamps do (24 chars). `Compare for String` is shortlex, so
+// a plain `>=` treats every record as newer than such a bound. Guard against
+// that regression: a `since` after all records must still filter them out.
+async test "since without milliseconds filters by lexical order, not length" {
+  let dir = @fs.tmpdir(prefix="moonless-logstore-")
+  let early = test_run_record("2026-10-16T08:00:00.000Z", http_event(), "early")
+  let late = test_run_record("2026-10-16T16:32:00.133Z", http_event(), "late")
+  @fs.write_file(
+    dir + "/2026-10-16.000000.log",
+    early.to_line() + late.to_line(),
+  )
+  // Bound between the two records, written without .000 milliseconds.
+  let since = @shared.read_run_log_records(dir, since="2026-10-16T12:00:00Z")
+  assert_eq(since.map(fn(r) { r.stderr }), ["late"])
+  // Bound after both records: nothing should match.
+  let after = @shared.read_run_log_records(dir, since="2026-10-16T23:59:59Z")
+  assert_eq(after.length(), 0)
+  // Bound before both records: everything matches.
+  let before = @shared.read_run_log_records(dir, since="2026-10-16T00:00:00Z")
+  assert_eq(before.map(fn(r) { r.stderr }), ["early", "late"])
+}

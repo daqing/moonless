@@ -107,3 +107,85 @@ async test "a node that stops re-registering is pruned from placement" {
   assert_eq(registry.nodes.length(), 1)
   assert_eq(registry.nodes[0].id, "http://live:8082")
 }
+
+///|
+// Runs placed on a remote node must be visible through the gateway's own
+// logs API, which reads only the gateway data root. The gateway records the
+// result it got back from the node, so `moonless logs`/`runs` stay complete
+// across a multi-node pool.
+async test "runs dispatched to a remote node appear in gateway logs" {
+  let data_root = @fs.tmpdir(prefix="moonless-gw-runners-")
+  let cfg = test_config(data_root, 65534)
+  let artifact = data_root + "/functions/remote-log-fn/b-1"
+  @fs.mkdir(artifact, recursive=true, allow_exist=true)
+  @fs.write_file(artifact + "/func.wasm", "wasm-bytes")
+  registry_set(
+    cfg,
+    @shared.RegistryRecord(
+      name="remote-log-fn",
+      manifest=@shared.Manifest(name="remote-log-fn"),
+      build_id="b-1",
+      updated_at="2026-11-05T00:00:00.000Z",
+    ),
+  )
+  let node = @shared.Router::new()
+  node.add(
+    @shared.route(http_method=@http.Post, pattern="/modules", handler=ctx => {
+      @shared.send_json(ctx.conn, 200, Json::object({ "ok": true }))
+    }),
+  )
+  node.add(
+    @shared.route(http_method=@http.Post, pattern="/run", handler=ctx => {
+      @shared.send_json(
+        ctx.conn,
+        200,
+        @shared.RunResult(
+          stdout="",
+          stderr="remote ran\n",
+          exit_code=0,
+          duration_ms=42,
+        ).to_json(),
+      )
+    }),
+  )
+  let (node_server, node_port) = fixture_server()
+  let (gateway_server, gateway_port) = fixture_server()
+  @async.with_task_group(group => {
+    group.spawn_bg(no_wait=true, () => @shared.serve_on(node_server, node))
+    group.spawn_bg(no_wait=true, () => {
+      @shared.serve_on(gateway_server, gateway_router(cfg))
+    })
+    // Register one node so dispatch alternates local (slot 0) and remote.
+    let registration : Json = {
+      "id": "http://127.0.0.1:\{node_port}",
+      "url": "http://127.0.0.1:\{node_port}",
+    }
+    let registered = @shared.http_post_json(
+      "http://127.0.0.1:\{gateway_port}/api/runners/register",
+      registration,
+    )
+    assert_true(registered.stringify().contains("\"runners\":1"))
+    let event = @shared.Event::S3(
+      @shared.S3EventData(event="put", bucket="uploads", key="k.txt"),
+    )
+    // First dispatch goes to the implicit local runner (unreachable here), the
+    // second to the registered node. We only care about the remote one.
+    ignore(dispatch_run(cfg, "remote-log-fn", event))
+    let remote = dispatch_run(cfg, "remote-log-fn", event)
+    assert_eq(remote.exit_code, 0)
+    assert_eq(remote.stderr, "remote ran\n")
+    // The gateway log endpoint now reports the remote run.
+    let response = @shared.http_get(
+      "http://127.0.0.1:\{gateway_port}/api/functions/remote-log-fn/logs?tail=10&source=s3",
+    )
+    assert_eq(response.status, 200)
+    assert_true(response.body.contains("remote ran"))
+    let runs = @shared.http_get_json(
+      "http://127.0.0.1:\{gateway_port}/api/functions/remote-log-fn/runs?source=s3",
+    )
+    guard runs is Array(items) else { fail("runs is not an array") }
+    assert_eq(items.length(), 1)
+    node_server.close()
+    gateway_server.close()
+  })
+}

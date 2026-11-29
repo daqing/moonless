@@ -9,14 +9,21 @@ import {
 ---
 
 ///|
+// Polls the function log until a run matching `marker` appears and its output
+// contains `expect`. The gateway aggregates results from every runner node, so
+// this works regardless of which node executed the run. A matching run that
+// does not print `expect` fails immediately with the captured log instead of
+// waiting out the full timeout.
 async fn wait_for_log(
   server : String,
   name : String,
   source : String,
   marker : String,
+  expect? : String,
   since? : String,
-  tail~ : Int32 = 4,
+  tail~ : Int32 = 20,
 ) -> String {
+  let expected = expect.unwrap_or(marker)
   let mut url = server +
     "/api/functions/" +
     name +
@@ -30,8 +37,23 @@ async fn wait_for_log(
   for _ in 0..<90 {
     let (response, data) = @http.get(url)
     let logs = data.text()
-    if response.code == 200 && logs.contains(marker) {
-      return logs
+    if response.code == 200 {
+      if logs.contains(marker) {
+        if logs.contains(expected) {
+          return logs
+        }
+        fail(
+          "function \{name} ran (\{marker}) but did not print \{expected}; logs:\n\{logs}",
+        )
+      }
+      // Calls scoped by `since` can only see runs after that time, so any
+      // non-empty log here means the awaited run already happened and failed
+      // to produce the marker.
+      if since is Some(value) && logs.trim() != "" {
+        fail(
+          "function \{name} ran since \{value} without printing \{marker}; logs:\n\{logs}",
+        )
+      }
     }
     @async.sleep(1000)
   }
@@ -116,7 +138,13 @@ async fn main {
     ],
     env=aws_env,
   ).run()
-  let s3_logs = wait_for_log(server, "on-upload", "s3", key)
+  let s3_logs = wait_for_log(
+    server,
+    "on-upload",
+    "s3",
+    key,
+    expect="listed uploads:",
+  )
   assert_true(s3_logs.contains("listed uploads:"))
   println(s3_logs)
 
