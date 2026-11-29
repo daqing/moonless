@@ -79,6 +79,61 @@ async fn dispatch_run(
     None => None
   }
   let (runner_url, upload_required) = select_runner(cfg)
+  let result = run_on_runner(
+    cfg,
+    name,
+    event,
+    runner_url,
+    upload_required~,
+    build_id~,
+    limits~,
+  )
+  // The default runner writes its own run log. A remote node keeps its log
+  // under its own data root, which the gateway's logs API cannot read, so the
+  // gateway records the result here to keep `moonless logs`/`runs` complete
+  // across a multi-node pool.
+  if upload_required {
+    append_gateway_run_log(cfg, name, event, result)
+  }
+  result
+}
+
+///|
+async fn append_gateway_run_log(
+  cfg : GatewayConfig,
+  name : String,
+  event : @shared.Event,
+  result : @shared.RunResult,
+) -> Unit {
+  let record = @shared.RunLogRecord(
+    ts=@shared.format_timestamp(@async.now()),
+    name~,
+    event~,
+    exit_code=result.exit_code,
+    duration_ms=result.duration_ms,
+    truncated=result.truncated,
+    stderr=result.stderr,
+  )
+  let store = @shared.LogStore::new(dir=cfg.data_root + "/logs/" + name)
+  store.append(record.to_line()) catch {
+    _ =>
+      @shared.log_warn(
+        service="gateway",
+        message="failed to append run log for \{name}",
+      )
+  }
+}
+
+///|
+async fn run_on_runner(
+  cfg : GatewayConfig,
+  name : String,
+  event : @shared.Event,
+  runner_url : String,
+  upload_required~ : Bool,
+  build_id~ : String,
+  limits~ : @shared.FunctionLimits?,
+) -> @shared.RunResult {
   if upload_required && build_id != "" {
     match ensure_runner_module(cfg, runner_url, name, build_id) {
       None =>

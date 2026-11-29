@@ -305,14 +305,19 @@ remote nodes honor them without the shared registry volume. Two scopes differ:
   id *is* the URL, arrives as a *new* node — stops shadowing the live one after
   the TTL. The gateway does not actively probe nodes; `GET /healthz` on a runner
   (returns `ok`) is for manual checks only.
-- **Logs are node-local.** Each runner appends run logs under its own
-  `MOONLESS_DATA`, while the gateway's logs API reads only its own data root.
-  Runs executed on remote nodes therefore do not appear in `moonless logs` or
-  `moonless runs`. Collect them from the node directly, or point
-  `MOONLESS_DATA` at shared storage. Every runner also writes one `start` and
-  one `finish` line per invocation to stderr, tagged with `node=<public_url>`
-  (its `MOONLESS_RUNNER_PUBLIC_URL`, or `local` when unset), so a collected
-  stream shows which node executed which function:
+- **The gateway aggregates runs from remote nodes.** The default runner writes
+  its run log under its own `MOONLESS_DATA`. A remote node's log is not
+  reachable from the gateway's logs API (it reads only the gateway's own data
+  root), so whenever the gateway dispatches a run to a remote node it records
+  the returned `exit_code`, `duration_ms`, and `stderr` into its *own* log
+  store. `moonless logs` / `moonless runs` therefore cover every run across the
+  whole pool, whichever node executed it. This aggregates results, not the
+  node's full log files: stdout is not in the log (it is returned to the caller
+  in `RunResult`), and each remote node still keeps its own on-disk log files.
+  Every runner also writes one `start` and one `finish` line per invocation to
+  stderr, tagged with `node=<public_url>` (its `MOONLESS_RUNNER_PUBLIC_URL`, or
+  `local` when unset), so a collected stream shows which node executed which
+  function:
 
   ```text
   ... [runner] INFO node=http://node-2:8082 start name=resize source=http build=b-1001
